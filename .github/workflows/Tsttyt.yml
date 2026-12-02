@@ -1,4 +1,4 @@
-name: Record Stream
+name: tst Record Stream
 run-name: ${{ github.event.inputs.name || 'Record Stream' }}
 
 on:
