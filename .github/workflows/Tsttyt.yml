@@ -1,4 +1,4 @@
-name: tst Record Stream
+name: tst nme option Reccc Stre2
 run-name: ${{ github.event.inputs.name || 'Record Stream' }}
 
 on:
@@ -6,6 +6,9 @@ on:
     inputs:
       name:
         description: 'Run name (e.g. BeIN Sports - La Liga)'
+        required: false
+      file_name:
+        description: 'File name e.g. NEWxSUN (empty = session_1.ts)'
         required: false
       stream_id:
         description: 'Stream ID (1 to 20)'
@@ -68,12 +71,23 @@ jobs:
         env:
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
           DURATION: ${{ github.event.inputs.duration || secrets.SCHEDULED_DURATION }}
+          FILE_NAME: ${{ github.event.inputs.file_name }}
         run: |
           mkdir -p chunks
           DURATION_SECS=$(echo "$DURATION" | awk -F: '{ print ($1 * 3600) + ($2 * 60) + $3 }')
           START_TIME=$(date +%s)
           SESSION=0
           MIN_SIZE_BYTES=19922944  # 19MB
+
+          # Custom name gives NAME-1.ts, NAME-2.ts ... empty gives session_1.ts
+          # Only / \ " and line breaks/tabs become _ ; very long names are cut
+          SAFE_NAME=$(printf '%s' "$FILE_NAME" | LC_ALL=C tr '/\\"[:cntrl:]' '_')
+          SAFE_NAME=${SAFE_NAME:0:60}
+          if [ -n "$SAFE_NAME" ]; then
+            PREFIX="${SAFE_NAME}-"
+          else
+            PREFIX="session_"
+          fi
 
           upload_file() {
             local FILE=$1
@@ -86,13 +100,13 @@ jobs:
                 RESP=$(curl -s -X POST "https://upload.gofile.io/uploadFile" \
                   -F "token=${GOFILE_TOKEN}" \
                   -F "folderId=${FOLDER_ID}" \
-                  -F "file=@${FILE}")
+                  -F "file=@\"${FILE}\"") || true
               else
                 RESP=$(curl -s -X POST "https://upload.gofile.io/uploadFile" \
                   -F "token=${GOFILE_TOKEN}" \
-                  -F "file=@${FILE}")
+                  -F "file=@\"${FILE}\"") || true
               fi
-              STATUS=$(echo $RESP | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('status','error'))" 2>/dev/null || echo "error")
+              STATUS=$(printf '%s' "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('status','error'))" 2>/dev/null || echo "error")
               if [ "$STATUS" == "ok" ]; then
                 echo "$FILE -> uploaded successfully"
                 rm "$FILE"
@@ -105,8 +119,7 @@ jobs:
                 fi
               fi
             done
-            echo "$FILE -> all 10 attempts failed, deleting file."
-            rm "$FILE"
+            echo "$FILE -> all 10 attempts failed, keeping it for a last try."
           }
 
           while true; do
@@ -123,8 +136,8 @@ jobs:
               -map 0 \
               -c copy \
               -t $CHUNK_DURATION \
-              "chunks/session_${SESSION}.ts" || true
-            FILE="chunks/session_${SESSION}.ts"
+              "chunks/${PREFIX}${SESSION}.ts" || true
+            FILE="chunks/${PREFIX}${SESSION}.ts"
             if [ -f "$FILE" ]; then
               FILE_SIZE=$(stat -c%s "$FILE" 2>/dev/null || echo 0)
               FILE_MB=$(( FILE_SIZE / 1024 / 1024 ))
@@ -141,4 +154,16 @@ jobs:
           done
           echo "Waiting for remaining uploads to finish..."
           wait
+          # Anything that failed gets one more round under a plain name
+          shopt -s nullglob dotglob
+          for FILE in chunks/*.ts; do
+            PLAIN="chunks/session_${FILE##*[-_]}"
+            [ "$FILE" = "$PLAIN" ] || mv "$FILE" "$PLAIN"
+            upload_file "$PLAIN"
+          done
+          LEFT=(chunks/*.ts)
+          if [ ${#LEFT[@]} -gt 0 ]; then
+            echo "NOT uploaded: ${LEFT[*]}"
+            exit 1
+          fi
           echo "All uploads done."
